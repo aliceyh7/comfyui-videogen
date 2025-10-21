@@ -1,103 +1,153 @@
-import Image from "next/image";
+'use client';
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { FileUpload } from '../components/FileUpload';
+import { ProgressBar } from '../components/ProgressBar';
+import { generateVideo, getVideo, getVideoStatus } from '../lib/api';
+import { ComfyWebSocket } from '../lib/websocket';
+
+const CLIENT_ID = '846f4395-f41f-4068-bd20-a000f33715a5';
 
 export default function Home() {
-  return (
-    <div className="font-sans grid grid-rows-[20px_1fr_20px] items-center justify-items-center min-h-screen p-8 pb-20 gap-16 sm:p-20">
-      <main className="flex flex-col gap-[32px] row-start-2 items-center sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={180}
-          height={38}
-          priority
-        />
-        <ol className="font-mono list-inside list-decimal text-sm/6 text-center sm:text-left">
-          <li className="mb-2 tracking-[-.01em]">
-            Get started by editing{" "}
-            <code className="bg-black/[.05] dark:bg-white/[.06] font-mono font-semibold px-1 py-0.5 rounded">
-              src/app/page.tsx
-            </code>
-            .
-          </li>
-          <li className="tracking-[-.01em]">
-            Save and see your changes instantly.
-          </li>
-        </ol>
+  const [file, setFile] = useState<File | null>(null);
+  const [prompt, setPrompt] = useState('');
+  const [progress, setProgress] = useState('');
+  const [videoUrl, setVideoUrl] = useState('');
+  const [error, setError] = useState('');
+  const [isGenerating, setIsGenerating] = useState(false);
+  const webSocketRef = useRef<ComfyWebSocket | null>(null);
 
-        <div className="flex gap-4 items-center flex-col sm:flex-row">
-          <a
-            className="rounded-full border border-solid border-transparent transition-colors flex items-center justify-center bg-foreground text-background gap-2 hover:bg-[#383838] dark:hover:bg-[#ccc] font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 sm:w-auto"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={20}
-              height={20}
-            />
-            Deploy now
-          </a>
-          <a
-            className="rounded-full border border-solid border-black/[.08] dark:border-white/[.145] transition-colors flex items-center justify-center hover:bg-[#f2f2f2] dark:hover:bg-[#1a1a1a] hover:border-transparent font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 w-full sm:w-auto md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Read our docs
-          </a>
+  // Initialize WebSocket connection
+  useEffect(() => {
+    webSocketRef.current = new ComfyWebSocket();
+    const cleanup = webSocketRef.current.connect(CLIENT_ID, (progress) => {
+      setProgress(progress);
+    });
+
+    return cleanup;
+  }, []);
+
+  const handleFileUpload = useCallback((uploadedFile: File) => {
+    setFile(uploadedFile);
+    setError('');
+    setVideoUrl('');
+  }, []);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    
+    if (!file || !prompt) {
+      setError('Please provide both an image and a prompt');
+      return;
+    }
+
+    setIsGenerating(true);
+    setError('');
+    setVideoUrl('');
+
+    try {
+      // Generate video
+      const result = await generateVideo(prompt, file.name);
+      setProgress('Processing');
+
+      // Start polling for status
+      const pollStatus = async () => {
+        try {
+          const status = await getVideoStatus(result.prompt_id);
+          console.log('Status:', status);
+          
+          if (status[result.prompt_id]?.status?.completed) {
+            const filename = status[result.prompt_id].outputs['75'].images[0].filename;
+            const videoBlob = await getVideo(filename);
+            const url = URL.createObjectURL(videoBlob);
+            setVideoUrl(url);
+            setProgress('completed');
+            return;
+          }
+          
+          // If not complete, poll again after 2 seconds
+          setTimeout(pollStatus, 2000);
+        } catch (error) {
+          console.error('Error polling status:', error);
+          setError('Error checking video status');
+        }
+      };
+
+      pollStatus();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'An error occurred');
+    } finally {
+      setIsGenerating(false);
+      setProgress('');
+    }
+  };
+
+  return (
+    <main className="container mx-auto px-4 py-8 max-w-2xl">
+      <h1 className="text-3xl font-bold text-center mb-8">Image to Video Generator</h1>
+
+      <form onSubmit={handleSubmit} className="space-y-6">
+        <div>
+          <label htmlFor="prompt" className="block text-sm font-medium text-gray-700 mb-2">
+            Description
+          </label>
+          <textarea
+            id="prompt"
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+            className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-1 focus:ring-blue-500 focus:border-blue-500"
+            rows={3}
+            placeholder="Describe how you want the image to be animated..."
+            required
+          />
         </div>
-      </main>
-      <footer className="row-start-3 flex gap-[24px] flex-wrap items-center justify-center">
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
+
+        <FileUpload onFileUpload={handleFileUpload} />
+
+        {file && (
+          <div className="mt-4">
+            <p className="text-sm text-gray-600">Selected file: {file.name}</p>
+          </div>
+        )}
+
+        {error && (
+          <div className="text-red-500 text-sm mt-2">
+            {error}
+          </div>
+        )}
+
+        {progress && <ProgressBar progress={progress} />}
+
+        <button
+          type="submit"
+          disabled={isGenerating || !file || !prompt}
+          className={`w-full py-2 px-4 rounded-md text-white font-medium
+            ${isGenerating || !file || !prompt
+              ? 'bg-gray-400 cursor-not-allowed'
+              : 'bg-blue-600 hover:bg-blue-700'}`}
         >
-          <Image
-            aria-hidden
-            src="/file.svg"
-            alt="File icon"
-            width={16}
-            height={16}
-          />
-          Learn
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/window.svg"
-            alt="Window icon"
-            width={16}
-            height={16}
-          />
-          Examples
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/globe.svg"
-            alt="Globe icon"
-            width={16}
-            height={16}
-          />
-          Go to nextjs.org →
-        </a>
-      </footer>
-    </div>
+          {isGenerating ? 'Generating...' : 'Generate Video'}
+        </button>
+      </form>
+
+      {videoUrl && (
+        <div className="mt-8">
+          <h2 className="text-xl font-semibold mb-4">Generated Video</h2>
+          <video controls className="w-full rounded-lg shadow-lg mb-4">
+            <source src={videoUrl} type="video/webp" />
+            Your browser does not support the video tag.
+          </video>
+          <div className="flex justify-center">
+            <a
+              href={videoUrl}
+              download="generated-video.webp"
+              className="bg-green-600 hover:bg-green-700 text-white font-medium py-2 px-4 rounded-md transition-colors"
+            >
+              Download Video
+            </a>
+          </div>
+        </div>
+      )}
+    </main>
   );
 }
